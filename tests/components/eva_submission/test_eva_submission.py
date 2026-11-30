@@ -1,13 +1,13 @@
-import json
 import os
 import re
-import subprocess
+from urllib.parse import quote
 
+import requests
+import yaml
 from ebi_eva_common_pyutils.logger import logging_config as log_cfg
+from ebi_eva_internal_pyutils.config_utils import get_properties_from_xml_file
 from ebi_eva_internal_pyutils.metadata_utils import get_metadata_connection_handle
 from ebi_eva_internal_pyutils.pg_utils import get_all_results_for_query, execute_query
-
-import yaml
 
 from utils.docker_utils import read_file_from_container
 from utils.test_with_docker_compose import TestWithDockerCompose
@@ -46,6 +46,7 @@ class TestEvaSubmission(TestWithDockerCompose):
     container_ftp_submission_dir = '/opt/ftp/private/eva-box-01/upload/username'
     container_submission_dir = '/opt/submissions'
 
+    submission_ws_url = 'http://localhost:8080/eva/webservices/submission-ws/v1'
     maven_settings_file = os.path.join(TestWithDockerCompose.root_dir, 'components', 'maven-settings.xml')
     maven_profile = 'localhost'
 
@@ -218,64 +219,61 @@ class TestEvaSubmission(TestWithDockerCompose):
         }
         if release_date:
             body['releaseDate'] = release_date
-        self.call_submission_ws_from_container('PUT', submission_id, body)
+        self.call_submission_ws('PUT', 'submission', submission_id, 'trackingDetails', body=body)
 
         # what the ingestion will read back from the database
-        stored = self.call_submission_ws_from_container('GET', submission_id)
+        _, stored = self.call_submission_ws('GET', 'submission', submission_id, 'trackingDetails')
         assert stored['projectAccession'] == project_accession
         stored_analyses = {a['analysisAlias']: a for a in stored.get('analyses') or []}
         for analysis in analyses:
             assert stored_analyses[analysis['alias']]['analysisAccession'] == analysis['accession']
             assert stored_analyses[analysis['alias']]['aggregationType'] == analysis['aggregation']
 
-    def call_submission_ws_from_container(self, method, submission_id, body=None):
-        """Call the tracking details endpoint of eva-submission-ws from the eva_submission container, like the scripts do."""
-        script = (
-            "import requests, yaml\n"
-            "ws = yaml.safe_load(open('/root/.submission_config.yml'))['submissions']['webservice']\n"
-            f"url = ws['url'] + '/admin/submission/{submission_id}/trackingDetails'\n"
-            f"response = requests.request('{method}', url, json={body!r}, "
-            "auth=(ws['admin_username'], ws['admin_password']))\n"
-            "print(response.status_code)\n"
-            "print(response.text)\n"
-            "response.raise_for_status()\n"
-        )
-        result = subprocess.run(['docker', 'exec', self.container_name, 'python', '-c', script],
-                                capture_output=True, text=True)
-        logger.info(f'{method} trackingDetails for {submission_id}: {result.stdout} {result.stderr}')
-        assert result.returncode == 0, f'{method} trackingDetails failed: {result.stdout} {result.stderr}'
-        status_code, _, response_text = result.stdout.partition('\n')
-        return json.loads(response_text) if response_text.strip() else None
+    def call_submission_ws(self, method, *path_parts, body=None):
+        profile_properties = get_properties_from_xml_file(self.maven_profile,self.maven_settings_file,)
 
-    def call_submission_ws_admin_from_container(self, method, *path_parts, body=None):
-        """
-        Call an admin endpoint of eva-submission-ws from the eva_submission container, like the scripts do.
-        Returns the status code and the json response, None if the response is empty (e.g. 204).
-        """
-        script = (
-            "import requests, yaml\n"
-            "ws = yaml.safe_load(open('/root/.submission_config.yml'))['submissions']['webservice']\n"
-            f"url = '/'.join([ws['url'], 'admin'] + {list(path_parts)!r})\n"
-            f"response = requests.request('{method}', url, json={body!r}, "
-            "auth=(ws['admin_username'], ws['admin_password']))\n"
-            "print(response.status_code)\n"
-            "print(response.text)\n"
-            "response.raise_for_status()\n"
+        encoded_path = '/'.join(quote(str(part), safe='') for part in path_parts)
+        url = f'{self.submission_ws_url}/admin/{encoded_path}'
+
+        request_kwargs = {
+            'method': method,
+            'url': url,
+            'auth': (
+                profile_properties['submission-ws.admin-user'],
+                profile_properties['submission-ws.admin-password'],
+            ),
+            'timeout': 30,
+        }
+
+        if body is not None:
+            request_kwargs['json'] = body
+
+        response = requests.request(**request_kwargs)
+
+        logger.info(
+            '%s %s returned %s: %s',
+            method,
+            url,
+            response.status_code,
+            response.text,
         )
-        result = subprocess.run(['docker', 'exec', self.container_name, 'python', '-c', script],
-                                capture_output=True, text=True)
-        logger.info(f'{method} {path_parts}: {result.stdout} {result.stderr}')
-        assert result.returncode == 0, f'{method} {path_parts} failed: {result.stdout} {result.stderr}'
-        status_code, _, response_text = result.stdout.partition('\n')
-        return int(status_code), (json.loads(response_text) if response_text.strip() else None)
+
+        response.raise_for_status()
+
+        response_body = (
+            response.json()
+            if response.text.strip()
+            else None
+        )
+        return response.status_code, response_body
 
     def set_processing_status_in_ws(self, submission_id, step, status):
         """Set the processing step and status of the submission, as the processing scripts do."""
-        self.call_submission_ws_admin_from_container('PUT', 'submission-process', submission_id, step, status)
+        self.call_submission_ws('PUT', 'submission-process', submission_id, step, status)
 
     def get_processing_state_from_ws(self, submission_id):
         """The (step, status) of the submission as read by the processing scripts: (None, None) if there is none."""
-        status_code, state = self.call_submission_ws_admin_from_container('GET', 'submission-process', submission_id)
+        status_code, state = self.call_submission_ws('GET', 'submission-process', submission_id)
         if status_code == 204 or not state:
             return None, None
         return state.get('step'), state.get('status')

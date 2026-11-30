@@ -81,6 +81,10 @@ class TestEvaSubmissionPreparation(TestEvaSubmission):
         )
         run_quiet_command("run eva_submission prepare_submission script for metadata json from webservice", prepare_cmd)
 
+        backup_file = os.path.join(self.container_submission_dir, self.submission_id, 'tracking_details_backup')
+        run_docker_cmd("Check that no backup of the tracking details was made",
+                       f"docker exec {self.container_name} sh -c '! test -e {backup_file}'")
+
         # assert submission id written to eload config
         copy_files_from_container(self.container_name, self.container_submission_dir, self.test_run_dir)
         submission_config_yml = os.path.join(self.test_run_dir, f'{self.submission_id}', f'.{self.submission_id}_config.yml')
@@ -116,7 +120,8 @@ class TestEvaSubmissionPreparation(TestEvaSubmission):
         assert first_analyses
 
         # State that the preparation does not produce, as left by an earlier processing of the submission
-        self.call_submission_ws_from_container('PUT', self.submission_id, {'projectAccession': 'PRJEB00001'})
+        self.call_submission_ws('PUT', 'submission', self.submission_id, 'trackingDetails',
+                                               body={'projectAccession': 'PRJEB00001'})
         assert self.get_tracking_details_from_db(self.submission_id)['project_accession'] == 'PRJEB00001'
 
         # Preparing again resets the config: the tracking details are backed up in the submission directory and
@@ -133,18 +138,6 @@ class TestEvaSubmissionPreparation(TestEvaSubmission):
         config = Configuration(submission_config_yml)
         self.assert_preparation_state_stored_in_db(self.submission_id, config)
         assert self.get_tracking_details_from_db(self.submission_id)['project_accession'] is None
-
-    @log_on_failure
-    def test_prepare_submission_first_time_has_nothing_to_back_up(self):
-        self.setup_test_data_for_metadata_json_from_webservice()
-        prepare_cmd = (
-            f"docker exec {self.container_name} sh -c 'prepare_submission.py --submission_id {self.submission_id} "
-            f"--eload {self.eload_number}'"
-        )
-        run_quiet_command("run eva_submission prepare_submission script", prepare_cmd)
-        backup_file = os.path.join(self.container_submission_dir, self.submission_id, 'tracking_details_backup')
-        run_docker_cmd("Check that no backup of the tracking details was made",
-                       f"docker exec {self.container_name} sh -c '! test -e {backup_file}'")
 
     def setup_test_data_for_metadata_spreadsheet(self):
         vcf_file = os.path.join(self.vcf_files_dir, 'vcf_file_ASM294v2.vcf')
