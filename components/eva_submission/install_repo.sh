@@ -9,6 +9,11 @@ if [[ -n "$SOURCE_GITHUB_SHA" ]] ; then SOURCE_GITHUB_REF=$SOURCE_GITHUB_SHA ; f
 
 echo "Clone https://github.com/${SOURCE_GITHUB_REPOSITORY}.git"
 
+# TODO revert before merge to master
+
+SOURCE_GITHUB_REPOSITORY=EBIvariation/eva-submission
+SOURCE_GITHUB_REF=replace-eload-with-submission-id
+
 git clone https://github.com/${SOURCE_GITHUB_REPOSITORY}.git eva-submission
 cd eva-submission
 git checkout ${SOURCE_GITHUB_REF}
