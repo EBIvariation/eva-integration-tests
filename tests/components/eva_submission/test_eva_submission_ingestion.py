@@ -46,6 +46,7 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
     @log_on_failure
     def test_ingestion_archive_only(self):
         submission_id = self.submission_id
+        self.put_submission_in_db(submission_id, None)
 
         log_file = f'{self.container_submission_dir}/{submission_id}/ingestion.out'
         self.container_log_files.append((self.container_name, log_file))
@@ -77,6 +78,7 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
         # The project accession, analysis accessions, aggregation type and taxonomy are only in the database:
         # the ingestion reads them from there.
         submission_id = self.submission_id
+        self.put_submission_in_db(submission_id, None)
         analysis_alias = f'ELOAD_{self.eload_number}_AA'
 
         # Move the state from the config to the database
@@ -130,6 +132,7 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
     @log_on_failure
     def test_ingestion_variant_load_idempotent(self):
         submission_id = self.submission_id
+        self.put_submission_in_db(submission_id, None)
 
         log_file1 = f'{self.container_submission_dir}/{submission_id}/ingestion_first.out'
         self.container_log_files.append((self.container_name, log_file1))
@@ -174,6 +177,7 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
     @log_on_failure
     def test_ingestion_crash_records_status(self):
         submission_id = self.submission_id
+        self.put_submission_in_db(submission_id, None)
 
         # Trigger a crash by using a nonexistent assembly accession
         submission_config_in_container = os.path.join(self.container_submission_dir, f'{submission_id}',
@@ -294,20 +298,6 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
         yaml_content = read_file_from_container(self.container_name, os.path.join('/root', '.submission_config.yml'))
         submission_config = yaml.safe_load(yaml_content)
         run_command_in_container(self.container_name, f"mkdir -p {submission_config['public_ftp_dir']}")
-
-        # insert data in eva-submission-ws tables
-        with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as metadata_connection_handle:
-            # insert submission account
-            submission_account_query = (
-                f"INSERT INTO eva_submissions.submission_account (id, first_name, last_name, login_type, primary_email, user_id) "
-                f"VALUES('{self.submission_account_id}', 'Test', 'User', 'webin', 'test-user@email.com', '{self.submission_account_id}')")
-            execute_query(metadata_connection_handle, submission_account_query)
-
-            # insert submission
-            submission_query = (
-                f"INSERT INTO eva_submissions.submission (submission_id, completion_time, initiation_time, status, upload_url, uploaded_time, submission_account_id) "
-                f"VALUES('{self.submission_id}', NULL, '2025-05-21 18:43:25.384', 'UPLOADED', 'test-upload-url', '2025-05-21 19:10:30.232', '{self.submission_account_id}')")
-            execute_query(metadata_connection_handle, submission_query)
 
     def assert_ingestion_archive_only(self, eload_config_yml):
         # Check that the config file exists

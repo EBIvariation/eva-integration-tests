@@ -154,7 +154,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
     @log_on_failure
     def test_submission_with_old_metadata_spreadsheet(self):
         submission_id = f'ELOAD_{self.eload_number2}'
-        self.put_standalone_submission_in_db(submission_id)
+        self.put_submission_in_db(submission_id, None)
         # Validated before the processing state was stored in the database: the submission-ws has no processing
         # state and the brokering falls back on the validation results in the config
         assert self.get_processing_state_from_ws(submission_id) == (None, None)
@@ -179,7 +179,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
     def test_brokering_refused_when_validation_failed_in_database(self):
         # The config says the validation passed but the submission-ws knows that it failed: the database wins
         submission_id = f'ELOAD_{self.eload_number2}'
-        self.put_standalone_submission_in_db(submission_id)
+        self.put_submission_in_db(submission_id, None)
         self.set_processing_status_in_ws(submission_id, 'VALIDATION', 'FAILURE')
         assert self.get_processing_state_from_ws(submission_id) == ('VALIDATION', 'FAILURE')
 
@@ -204,7 +204,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
     @log_on_failure
     def test_submission_with_existing_project(self):
         submission_id = f'ELOAD_{self.eload_number3}'
-        self.put_standalone_submission_in_db(submission_id)
+        self.put_submission_in_db(submission_id, None)
 
         log_file = f'{self.container_submission_dir}/{submission_id}/broker.out'
         self.container_log_files.append((self.container_name, log_file))
@@ -231,7 +231,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
     def test_submission_with_pre_registered_samples(self):
         # Broker a first submission to get a sample registered in BioSamples
         submission_id1 = f'ELOAD_{self.eload_number3}'
-        self.put_standalone_submission_in_db(submission_id1)
+        self.put_submission_in_db(submission_id1, None)
         log_file = f'{self.container_submission_dir}/{submission_id1}/broker.out'
         self.container_log_files.append((self.container_name, log_file))
         brokering_cmd = (
@@ -244,7 +244,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
 
         # Second submission referencing the sample by its accession only
         submission_id2 = f'ELOAD_{self.eload_number6}'
-        self.put_standalone_submission_in_db(submission_id2, create_account=False)
+        self.put_submission_in_db(submission_id2, None, create_account=False)
         self.copy_submission_with_metadata_json_to_container(
             self.eload_number6,
             {'analysisAlias': ['AA'], 'sampleInVCF': 'S1', 'bioSampleAccession': sample_accession}
@@ -357,18 +357,6 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
             submission_id = config.query('submission', 'submission_id')
             assert submission_id is not None
             self.assert_submission_processing_status_updated(submission_id, 'BROKERING', 'FAILURE')
-
-    def put_standalone_submission_in_db(self, submission_id, create_account=True):
-        with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as connection:
-            with connection.cursor() as cursor:
-                if create_account:
-                    cursor.execute("INSERT INTO eva_submissions.submission_account "
-                        "(id, first_name, last_name, login_type, primary_email, user_id) "
-                        "VALUES ('Webin-9999_webin', 'Test', 'User', 'webin', 'test-user@email.com', 'Webin-9999')")
-
-                cursor.execute("INSERT INTO eva_submissions.submission "
-                    "(submission_id, status, submission_account_id, initiation_time) "
-                    "VALUES (%s, 'OPEN', 'Webin-9999_webin', now())", (submission_id,) )
 
 
     def create_submission_dir_and_copy_files_to_container(self):

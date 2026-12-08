@@ -89,9 +89,10 @@ class TestEvaSubmission(TestWithDockerCompose):
                 f"VALUES('{submission_id}', 'Test Project', 'Test Description', '{{}}'::jsonb)")
             execute_query(metadata_connection_handle, query)
 
-            query = (f"insert into eva_submissions.submission_eload (submission_id, eload, source) "
+            if eload_number is not None:
+                query = (f"insert into eva_submissions.submission_eload (submission_id, eload, source) "
                      f"values ('{submission_id}', {eload_number}, '{source_type}')")
-            execute_query(metadata_connection_handle, query)
+                execute_query(metadata_connection_handle, query)
 
     def _query_metadata_db(self, query):
         with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as metadata_connection_handle:
@@ -231,7 +232,7 @@ class TestEvaSubmission(TestWithDockerCompose):
             assert stored_analyses[analysis['alias']]['aggregationType'] == analysis['aggregation']
 
     def call_submission_ws(self, method, *path_parts, body=None):
-        profile_properties = get_properties_from_xml_file(self.maven_profile,self.maven_settings_file,)
+        profile_properties = get_properties_from_xml_file(self.maven_profile, self.maven_settings_file)
 
         encoded_path = '/'.join(quote(str(part), safe='') for part in path_parts)
         url = f'{self.submission_ws_url}/admin/{encoded_path}'
@@ -251,11 +252,11 @@ class TestEvaSubmission(TestWithDockerCompose):
 
         response = requests.request(**request_kwargs)
 
-        logger.info('%s %s returned %s: %s',method,url,response.status_code,response.text,)
+        logger.info('%s %s returned %s: %s', method, url, response.status_code, response.text)
 
         response.raise_for_status()
 
-        response_body = (response.json()if response.text.strip()else None)
+        response_body = response.json() if response.text.strip() else None
 
         return response.status_code, response_body
 
