@@ -19,8 +19,8 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
     vcf_file = os.path.join(TestEvaSubmission.vcf_files_dir, 'vcf_file_ASM294v2.vcf')
     vcf_file_name = os.path.basename(vcf_file)
 
-    # same as in tests/resources/.ELOAD_number_post_brokering.yml
-    submission_id = '43092992-2a33-4f98-a854-88322558f9c2'
+    eload_number = '1513'
+    submission_id = f'ELOAD_{eload_number}'
     submission_account_id = "test_submission_account"
 
     def setUp(self):
@@ -38,8 +38,6 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
             self.metadata_json
         )
 
-        self.eload_number = '1513'
-
         # copy all required file into container
         self.create_submission_dir_and_copy_files_to_container()
 
@@ -47,8 +45,8 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
     # was stored in the database: the ingestion falls back on the config.
     @log_on_failure
     def test_ingestion_archive_only(self):
-        submission_id = f'ELOAD_{self.eload_number}'
-        self.put_submission_in_db(submission_id, self.eload_number)
+        submission_id = self.submission_id
+        self.put_submission_in_db(submission_id, None)
 
         log_file = f'{self.container_submission_dir}/{submission_id}/ingestion.out'
         self.container_log_files.append((self.container_name, log_file))
@@ -79,8 +77,8 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
     def test_ingestion_archive_only_with_state_from_database(self):
         # The project accession, analysis accessions, aggregation type and taxonomy are only in the database:
         # the ingestion reads them from there.
-        submission_id = f'ELOAD_{self.eload_number}'
-        self.put_submission_in_db(submission_id, self.eload_number)
+        submission_id = self.submission_id
+        self.put_submission_in_db(submission_id, None)
         analysis_alias = f'ELOAD_{self.eload_number}_AA'
 
         # Move the state from the config to the database
@@ -133,8 +131,8 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
 
     @log_on_failure
     def test_ingestion_variant_load_idempotent(self):
-        submission_id = f'ELOAD_{self.eload_number}'
-        self.put_submission_in_db(submission_id, self.eload_number)
+        submission_id = self.submission_id
+        self.put_submission_in_db(submission_id, None)
 
         log_file1 = f'{self.container_submission_dir}/{submission_id}/ingestion_first.out'
         self.container_log_files.append((self.container_name, log_file1))
@@ -178,8 +176,8 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
 
     @log_on_failure
     def test_ingestion_crash_records_status(self):
-        submission_id = f'ELOAD_{self.eload_number}'
-        self.put_submission_in_db(submission_id, self.eload_number)
+        submission_id = self.submission_id
+        self.put_submission_in_db(submission_id, None)
 
         # Trigger a crash by using a nonexistent assembly accession
         submission_config_in_container = os.path.join(self.container_submission_dir, f'{submission_id}',
@@ -214,6 +212,48 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
             assert submission_id is not None
             self.assert_submission_processing_status_updated(submission_id, 'INGESTION', 'FAILURE')
 
+    @log_on_failure
+    def test_ingestion_with_eload_migrates_legacy_directories(self):
+        submission_id = '43092992-2a33-4f98-a854-88322558f9c2'
+        eload_name = f'ELOAD_{self.eload_number}'
+        legacy_config_name = f'.{eload_name}_config.yml'
+        self.put_submission_in_db(submission_id, self.eload_number)
+
+        # Use the UUID in the fixture while keeping the legacy directory and filename.
+        local_config = os.path.join(self.test_run_dir, legacy_config_name)
+        with open(local_config) as handle:
+            config = yaml.safe_load(handle.read().replace(f'{eload_name}_AA', f'{submission_id}_AA'))
+        config['submission']['submission_id'] = submission_id
+        with open(local_config, 'w') as handle:
+            yaml.safe_dump(config, handle)
+        copy_files_to_container(self.container_name,f'{self.container_submission_dir}/{eload_name}',
+                                local_config)
+
+        for parent_dir in self.container_submission_parent_dirs:
+            legacy_dir = f'{parent_dir}/{eload_name}'
+            run_command_in_container(self.container_name, f'mkdir -p {legacy_dir}')
+            run_command_in_container(self.container_name, f'touch {legacy_dir}/migration-marker')
+            assert not self.is_symlink_in_container(legacy_dir)
+            assert not self.path_exists_in_container(f'{parent_dir}/{submission_id}')
+
+        # The shell opens the log before ingestion moves the legacy directory.
+        log_file = f'{self.container_submission_dir}/{eload_name}/ingestion.out'
+        self.container_log_files.append((self.container_name, log_file))
+        ingestion_cmd = (f"docker exec {self.container_name} sh -c "
+            f"'ingest_submission.py --eload {self.eload_number} "
+            f"--tasks archive_only > {log_file} 2>&1'"
+        )
+        run_quiet_command("run ingestion with legacy ELOAD directories", ingestion_cmd)
+
+        self.assert_eload_symlinks(self.eload_number, submission_id)
+        for parent_dir in self.container_submission_parent_dirs:
+            migrated_dir = f'{parent_dir}/{submission_id}'
+            assert not self.is_symlink_in_container(migrated_dir)
+            assert self.path_exists_in_container(f'{migrated_dir}/migration-marker')
+
+        migrated_dir = f'{self.container_submission_dir}/{submission_id}'
+        assert self.path_exists_in_container(f'{migrated_dir}/.{submission_id}_config.yml')
+        assert not self.path_exists_in_container(f'{migrated_dir}/{legacy_config_name}')
 
     def assert_samples_in_evapro_files(self, expected_samples, expected_sample_count):
         with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as metadata_connection_handle:
@@ -240,10 +280,11 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
         eload_config_template = os.path.join(self.resources_directory, 'ELOAD_configs',
                                              '.ELOAD_number_post_brokering.yml')
         with open(eload_config_template, 'r') as open_file:
-            open_file_content = open_file.read().format(ELOAD_number=str(self.eload_number))
+            config_content = yaml.safe_load(open_file.read().format(ELOAD_number=self.eload_number))
+            config_content['submission']['submission_id'] = self.submission_id
         eload_config_file = os.path.join(self.test_run_dir, f'.ELOAD_{self.eload_number}_config.yml')
         with open(eload_config_file, 'w') as open_file:
-            open_file.write(open_file_content)
+            yaml.safe_dump(config_content, open_file)
         eload_dir = os.path.join(self.container_submission_dir, f'ELOAD_{self.eload_number}')
         copy_files_to_container(self.container_name, eload_dir, eload_config_file)
 
@@ -257,20 +298,6 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
         yaml_content = read_file_from_container(self.container_name, os.path.join('/root', '.submission_config.yml'))
         submission_config = yaml.safe_load(yaml_content)
         run_command_in_container(self.container_name, f"mkdir -p {submission_config['public_ftp_dir']}")
-
-        # insert data in eva-submission-ws tables
-        with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as metadata_connection_handle:
-            # insert submission account
-            submission_account_query = (
-                f"INSERT INTO eva_submissions.submission_account (id, first_name, last_name, login_type, primary_email, user_id) "
-                f"VALUES('{self.submission_account_id}', 'Test', 'User', 'webin', 'test-user@email.com', '{self.submission_account_id}')")
-            execute_query(metadata_connection_handle, submission_account_query)
-
-            # insert submission
-            submission_query = (
-                f"INSERT INTO eva_submissions.submission (submission_id, completion_time, initiation_time, status, upload_url, uploaded_time, submission_account_id) "
-                f"VALUES('{self.submission_id}', NULL, '2025-05-21 18:43:25.384', 'UPLOADED', 'test-upload-url', '2025-05-21 19:10:30.232', '{self.submission_account_id}')")
-            execute_query(metadata_connection_handle, submission_query)
 
     def assert_ingestion_archive_only(self, eload_config_yml):
         # Check that the config file exists

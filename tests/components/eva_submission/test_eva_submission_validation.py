@@ -4,8 +4,6 @@ import subprocess
 
 import yaml
 from ebi_eva_common_pyutils.config import Configuration
-from ebi_eva_internal_pyutils.metadata_utils import get_metadata_connection_handle
-from ebi_eva_internal_pyutils.pg_utils import get_all_results_for_query
 
 from tests.components.eva_submission.test_eva_submission import TestEvaSubmission
 from utils.docker_utils import copy_files_to_container, copy_files_from_container, run_command_in_container
@@ -103,6 +101,47 @@ class TestEvaSubmissionValidation(TestEvaSubmission):
         submission_id = config.query('submission', 'submission_id')
         assert submission_id is not None
         self.assert_submission_processing_status_updated(submission_id, 'VALIDATION', 'FAILURE')
+
+    @log_on_failure
+    def test_validation_with_eload_migrates_legacy_eload_directories(self):
+        run_quiet_command("run eva_submission prepare_submission script",
+                          f"docker exec {self.container_name} prepare_submission.py --submitter username "
+                          f"--ftp_box 1 --eload {self.eload_number}")
+        submission_id = self.get_submission_id_from_db(self.eload_number)
+
+        # Put the directories back as they were before the ELOADs were replaced by submission ids:
+        # a directory and a config named after the ELOAD, and no symlink
+        eload_name = f'ELOAD_{self.eload_number}'
+        for parent_dir in self.container_submission_parent_dirs:
+            run_command_in_container(
+                self.container_name,
+                f"sh -c 'rm {parent_dir}/{eload_name} && mv {parent_dir}/{submission_id} {parent_dir}/{eload_name}"
+                f" && ( [ ! -e {parent_dir}/{eload_name}/.{submission_id}_config.yml ] || "
+                f"mv {parent_dir}/{eload_name}/.{submission_id}_config.yml {parent_dir}/{eload_name}/.{eload_name}_config.yml )'")
+        assert not self.is_symlink_in_container(f'{self.container_submission_dir}/{eload_name}')
+
+        validation_cmd = (f"docker exec {self.container_name} sh -c 'validate_submission.py --eload "
+                          f"{self.eload_number} --validation_tasks metadata_check "
+                          f"> /tmp/validation.out 2>&1'")
+        run_quiet_command("run eva_submission validate_submission script with the eload", validation_cmd)
+
+        # the legacy directory and config are now named after the submission id and the ELOAD is a symlink to it
+        self.assert_eload_symlinks(self.eload_number, submission_id)
+        for parent_dir in self.container_submission_parent_dirs:
+            assert not self.is_symlink_in_container(f'{parent_dir}/{submission_id}')
+        assert self.path_exists_in_container(
+            f'{self.container_submission_dir}/{submission_id}/.{submission_id}_config.yml')
+        assert not self.path_exists_in_container(
+            f'{self.container_submission_dir}/{submission_id}/.{eload_name}_config.yml')
+        assert len(self.get_processing_status_rows_from_db(submission_id, 'VALIDATION')) == 1
+
+    @log_on_failure
+    def test_validation_rejects_unknown_submission(self):
+        result = subprocess.run(['docker', 'exec', self.container_name, 'validate_submission.py',
+                                 '--submission_id', 'does-not-exist'],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert result.returncode == 1, result.stdout
+        assert 'Could not resolve the requested submission' in result.stdout
 
     @log_on_failure
     def test_validation_tasks_results_are_not_overwritten(self):

@@ -7,10 +7,10 @@ import subprocess
 import yaml
 from ebi_eva_common_pyutils.config import Configuration
 from ebi_eva_internal_pyutils.metadata_utils import get_metadata_connection_handle
-from ebi_eva_internal_pyutils.pg_utils import get_all_results_for_query
 
 from tests.components.eva_submission.test_eva_submission import TestEvaSubmission
-from utils.docker_utils import copy_files_to_container, copy_files_from_container, read_file_from_container
+from utils.docker_utils import copy_files_to_container, copy_files_from_container, read_file_from_container, \
+    run_command_in_container
 from utils.test_utils import run_quiet_command
 from utils.test_with_docker_compose import log_on_failure
 
@@ -94,10 +94,67 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
         assert self.get_processing_state_from_ws(submission_id) == ('BROKERING', 'SUCCESS')
         self.assert_submission_details_updated(submission_id)
 
+    def test_brokering_with_eload_migrates_legacy_directories(self):
+        eload_number = self.eload_number1
+        eload_name = f'ELOAD_{eload_number}'
+        prepare_cmd = (f"docker exec {self.container_name} prepare_submission.py "
+            f"--submitter username --ftp_box 1 --eload {eload_number}"
+        )
+        run_quiet_command("prepare the submission", prepare_cmd)
+        submission_id = self.get_submission_id_from_db(eload_number)
+        assert submission_id and submission_id != eload_name
+
+        validation_log = '/tmp/brokering-migration-validation.out'
+        self.container_log_files.append((self.container_name, validation_log))
+        validation_cmd = (f"docker exec {self.container_name} sh -c "
+            f"'validate_submission.py --submission_id {submission_id} > {validation_log} 2>&1'"
+        )
+        run_quiet_command("validate the submission before brokering", validation_cmd)
+        assert self.get_processing_state_from_ws(submission_id) == ('VALIDATION', 'SUCCESS')
+
+        # Put the validated submission back into its legacy layout.
+        for parent_dir in self.container_submission_parent_dirs:
+            legacy_dir = f'{parent_dir}/{eload_name}'
+            submission_dir = f'{parent_dir}/{submission_id}'
+            assert self.is_symlink_in_container(legacy_dir)
+            run_command_in_container(
+                self.container_name,
+                f"sh -c 'rm {legacy_dir} && mv {submission_dir} {legacy_dir} "
+                f"&& touch {legacy_dir}/migration-marker'",
+            )
+            assert not self.is_symlink_in_container(legacy_dir)
+            assert not self.path_exists_in_container(submission_dir)
+
+        legacy_dir = f'{self.container_submission_dir}/{eload_name}'
+        legacy_config_name = f'.{eload_name}_config.yml'
+        config_name = f'.{submission_id}_config.yml'
+        run_command_in_container(
+            self.container_name, f'mv {legacy_dir}/{config_name} {legacy_dir}/{legacy_config_name}'
+        )
+
+        log_file = f'{legacy_dir}/broker.out'
+        self.container_log_files.append((self.container_name, log_file))
+        brokering_cmd = (
+            f"docker exec {self.container_name} sh -c "
+            f"'broker_submission.py --use_legacy_upload --debug --eload {eload_number} > {log_file} 2>&1'"
+        )
+        run_quiet_command("broker the legacy ELOAD submission", brokering_cmd)
+
+        self.assert_eload_symlinks(eload_number, submission_id)
+        for parent_dir in self.container_submission_parent_dirs:
+            migrated_dir = f'{parent_dir}/{submission_id}'
+            assert not self.is_symlink_in_container(migrated_dir)
+            assert self.path_exists_in_container(f'{migrated_dir}/migration-marker')
+
+        migrated_dir = f'{self.container_submission_dir}/{submission_id}'
+        assert self.path_exists_in_container(f'{migrated_dir}/{config_name}')
+        assert not self.path_exists_in_container(f'{migrated_dir}/{legacy_config_name}')
+        assert self.get_processing_state_from_ws(submission_id) == ('BROKERING', 'SUCCESS')
+
     @log_on_failure
     def test_submission_with_old_metadata_spreadsheet(self):
         submission_id = f'ELOAD_{self.eload_number2}'
-        self.put_submission_in_db(submission_id, self.eload_number2)
+        self.put_submission_in_db(submission_id, None)
         # Validated before the processing state was stored in the database: the submission-ws has no processing
         # state and the brokering falls back on the validation results in the config
         assert self.get_processing_state_from_ws(submission_id) == (None, None)
@@ -122,7 +179,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
     def test_brokering_refused_when_validation_failed_in_database(self):
         # The config says the validation passed but the submission-ws knows that it failed: the database wins
         submission_id = f'ELOAD_{self.eload_number2}'
-        self.put_submission_in_db(submission_id, self.eload_number2)
+        self.put_submission_in_db(submission_id, None)
         self.set_processing_status_in_ws(submission_id, 'VALIDATION', 'FAILURE')
         assert self.get_processing_state_from_ws(submission_id) == ('VALIDATION', 'FAILURE')
 
@@ -147,7 +204,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
     @log_on_failure
     def test_submission_with_existing_project(self):
         submission_id = f'ELOAD_{self.eload_number3}'
-        self.put_submission_in_db(submission_id, self.eload_number3)
+        self.put_submission_in_db(submission_id, None)
 
         log_file = f'{self.container_submission_dir}/{submission_id}/broker.out'
         self.container_log_files.append((self.container_name, log_file))
@@ -174,7 +231,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
     def test_submission_with_pre_registered_samples(self):
         # Broker a first submission to get a sample registered in BioSamples
         submission_id1 = f'ELOAD_{self.eload_number3}'
-        self.put_submission_in_db(submission_id1, self.eload_number3)
+        self.put_submission_in_db(submission_id1, None)
         log_file = f'{self.container_submission_dir}/{submission_id1}/broker.out'
         self.container_log_files.append((self.container_name, log_file))
         brokering_cmd = (
@@ -187,7 +244,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
 
         # Second submission referencing the sample by its accession only
         submission_id2 = f'ELOAD_{self.eload_number6}'
-        self.put_submission_in_db(submission_id2, self.eload_number6, create_account=False)
+        self.put_submission_in_db(submission_id2, None, create_account=False)
         self.copy_submission_with_metadata_json_to_container(
             self.eload_number6,
             {'analysisAlias': ['AA'], 'sampleInVCF': 'S1', 'bioSampleAccession': sample_accession}
@@ -300,6 +357,7 @@ class TestEvaSubmissionBrokering(TestEvaSubmission):
             submission_id = config.query('submission', 'submission_id')
             assert submission_id is not None
             self.assert_submission_processing_status_updated(submission_id, 'BROKERING', 'FAILURE')
+
 
     def create_submission_dir_and_copy_files_to_container(self):
         # Get the config file from the container and update the username and password for Webin
