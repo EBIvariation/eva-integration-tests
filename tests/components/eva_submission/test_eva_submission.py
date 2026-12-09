@@ -9,7 +9,7 @@ from ebi_eva_internal_pyutils.config_utils import get_properties_from_xml_file
 from ebi_eva_internal_pyutils.metadata_utils import get_metadata_connection_handle
 from ebi_eva_internal_pyutils.pg_utils import get_all_results_for_query, execute_query
 
-from utils.docker_utils import read_file_from_container
+from utils.docker_utils import read_file_from_container, run_command_in_container, run_docker_cmd
 from utils.test_with_docker_compose import TestWithDockerCompose
 
 logger = log_cfg.get_logger(__name__)
@@ -45,6 +45,7 @@ class TestEvaSubmission(TestWithDockerCompose):
     container_reference_genome_dir = '/opt/reference_sequences/nitrospira/GCA_000002945.2'
     container_ftp_submission_dir = '/opt/ftp/private/eva-box-01/upload/username'
     container_submission_dir = '/opt/submissions'
+    container_nobackup_submission_dir = '/opt/no_backup/submissions'
 
     submission_ws_url = 'http://localhost:8080/eva/webservices/submission-ws/v1'
     maven_settings_file = os.path.join(TestWithDockerCompose.root_dir, 'components', 'maven-settings.xml')
@@ -88,9 +89,10 @@ class TestEvaSubmission(TestWithDockerCompose):
                 f"VALUES('{submission_id}', 'Test Project', 'Test Description', '{{}}'::jsonb)")
             execute_query(metadata_connection_handle, query)
 
-            query = (f"insert into eva_submissions.submission_eload (submission_id, eload, source) "
+            if eload_number is not None:
+                query = (f"insert into eva_submissions.submission_eload (submission_id, eload, source) "
                      f"values ('{submission_id}', {eload_number}, '{source_type}')")
-            execute_query(metadata_connection_handle, query)
+                execute_query(metadata_connection_handle, query)
 
     def _query_metadata_db(self, query):
         with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as metadata_connection_handle:
@@ -230,7 +232,7 @@ class TestEvaSubmission(TestWithDockerCompose):
             assert stored_analyses[analysis['alias']]['aggregationType'] == analysis['aggregation']
 
     def call_submission_ws(self, method, *path_parts, body=None):
-        profile_properties = get_properties_from_xml_file(self.maven_profile,self.maven_settings_file,)
+        profile_properties = get_properties_from_xml_file(self.maven_profile, self.maven_settings_file)
 
         encoded_path = '/'.join(quote(str(part), safe='') for part in path_parts)
         url = f'{self.submission_ws_url}/admin/{encoded_path}'
@@ -250,21 +252,12 @@ class TestEvaSubmission(TestWithDockerCompose):
 
         response = requests.request(**request_kwargs)
 
-        logger.info(
-            '%s %s returned %s: %s',
-            method,
-            url,
-            response.status_code,
-            response.text,
-        )
+        logger.info('%s %s returned %s: %s', method, url, response.status_code, response.text)
 
         response.raise_for_status()
 
-        response_body = (
-            response.json()
-            if response.text.strip()
-            else None
-        )
+        response_body = response.json() if response.text.strip() else None
+
         return response.status_code, response_body
 
     def set_processing_status_in_ws(self, submission_id, step, status):
@@ -292,4 +285,30 @@ class TestEvaSubmission(TestWithDockerCompose):
         assert tracking_details is not None, f'No tracking details stored for {submission_id}'
         assert tracking_details['release_date'] is not None
         assert str(tracking_details['release_date'])[:10] == str(hold_date)[:10]
+
+
+    @property
+    def container_submission_parent_dirs(self):
+        return [self.container_submission_dir, self.container_nobackup_submission_dir]
+
+    def assert_eload_symlinks(self, eload_number, submission_id):
+        for parent_dir in self.container_submission_parent_dirs:
+            eload_path = f'{parent_dir}/ELOAD_{eload_number}'
+            # readlink without -f returns the link target as stored, which must be relative to the parent directory
+            target = run_command_in_container(self.container_name, f'readlink {eload_path}').strip()
+            assert target == submission_id, f'{eload_path} points to {target}, expected {submission_id}'
+            run_docker_cmd(f'Check the submission directory {parent_dir}/{submission_id} exists',
+                           f'docker exec {self.container_name} test -d {parent_dir}/{submission_id}')
+
+    def path_exists_in_container(self, path):
+        return run_command_in_container(self.container_name, f'sh -c "test -e {path} && echo yes || echo no"'
+                                        ).strip() == 'yes'
+
+    def is_symlink_in_container(self, path):
+        return run_command_in_container(self.container_name, f'sh -c "test -L {path} && echo yes || echo no"'
+                                        ).strip() == 'yes'
+
+    def get_processing_status_rows_from_db(self, submission_id, step):
+        return self._query_metadata_db(f"SELECT status FROM eva_submissions.submission_processing_status "
+                                       f"WHERE submission_id = '{submission_id}' AND step = '{step}'")
 

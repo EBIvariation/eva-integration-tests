@@ -42,12 +42,15 @@ class TestEvaSubmissionPreparation(TestEvaSubmission):
 
         # assert submission id written to eload config and present in DB
         copy_files_from_container(self.container_name, self.container_submission_dir, self.test_run_dir)
-        config_candidates = glob.glob(os.path.join(self.test_run_dir, '**', '.*_config.yml'), recursive=True)
+        config_candidates = [c for c in glob.glob(os.path.join(self.test_run_dir, '**', '.*_config.yml'), recursive=True)
+            if not os.path.relpath(c, self.test_run_dir).startswith('ELOAD_')
+        ]
         assert len(config_candidates) == 1, f"Expected exactly one config file, found {config_candidates}"
         submission_config_yml = config_candidates[0]
         config = Configuration(submission_config_yml)
         assert config['submission']['submission_id'] is not None
         submission_id = config['submission']['submission_id']
+        self.assert_eload_symlinks(self.eload_number, submission_id)
         submission_config_yml_name = os.path.join(self.test_run_dir, f'{submission_id}', f'.{submission_id}_config.yml')
         assert os.path.isfile(submission_config_yml_name)
 
@@ -91,6 +94,7 @@ class TestEvaSubmissionPreparation(TestEvaSubmission):
         assert os.path.isfile(submission_config_yml)
         config = Configuration(submission_config_yml)
         assert config['submission']['submission_id'] == self.submission_id
+        self.assert_eload_symlinks(self.eload_number, self.submission_id)
 
         with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as metadata_connection_handle:
             query = (

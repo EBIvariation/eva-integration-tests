@@ -11,8 +11,8 @@ echo "Clone https://github.com/${SOURCE_GITHUB_REPOSITORY}.git"
 
 # TODO revert before merge to master
 
-SOURCE_GITHUB_REPOSITORY=EBIvariation/eva-submission
-SOURCE_GITHUB_REF=replace-eload-with-submission-id
+SOURCE_GITHUB_REPOSITORY=nitin-ebi/eva-submission
+SOURCE_GITHUB_REF=usability-changes
 
 git clone https://github.com/${SOURCE_GITHUB_REPOSITORY}.git eva-submission
 cd eva-submission
