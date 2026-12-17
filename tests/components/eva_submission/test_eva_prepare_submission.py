@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 
@@ -5,29 +6,25 @@ from ebi_eva_common_pyutils.config import Configuration
 from ebi_eva_internal_pyutils.metadata_utils import get_metadata_connection_handle
 from ebi_eva_internal_pyutils.pg_utils import execute_query, get_all_results_for_query
 
+from tests.components.eva_submission.test_eva_submission import TestEvaSubmission
 from utils.docker_utils import copy_files_to_container, run_docker_cmd, copy_files_from_container
 from utils.test_utils import run_quiet_command
-from utils.test_with_docker_compose import TestWithDockerCompose, log_on_failure
+from utils.test_with_docker_compose import log_on_failure
 
 
-class TestEvaSubmissionPreparation(TestWithDockerCompose):
-    maven_settings_file = os.path.join(TestWithDockerCompose.root_dir, 'components', 'maven-settings.xml')
-    maven_profile = 'localhost'
-    test_run_dir = os.path.join(TestWithDockerCompose.tests_directory, 'eva_submission_test_run')
-
-    docker_compose_file = os.path.join(TestWithDockerCompose.root_dir, 'components',
-                                       'docker-compose-eva-submission.yml')
-    container_name = 'eva_submission_test'
-
+class TestEvaSubmissionPreparation(TestEvaSubmission):
     submission_account_id = "test_submission_account"
     submission_id = "test_submission_id"
-    container_submission_dir = '/opt/ftp/private/eva-box-01/upload/username'
-    container_submission_dir_json_webservice = f'/opt/ftp/private/eva-sub-cli/upload/{submission_account_id}/{submission_id}'
-    container_eload_dir = '/opt/submissions'
+    container_ftp_submission_dir = '/opt/ftp/private/eva-box-01/upload/username'
+    container_cli_submission_dir_json_webservice = f'/opt/ftp/private/eva-sub-cli/upload/{submission_account_id}/{submission_id}'
+    container_submission_dir = '/opt/submissions'
 
     def setUp(self):
         super().setUp()
-        self.container_log_files = []
+        self.container_log_files = [
+            # Capture logs from stdout
+            ('eva_submission_ws_test', None)
+        ]
         self.eload_number = 1
 
     @log_on_failure
@@ -35,7 +32,7 @@ class TestEvaSubmissionPreparation(TestWithDockerCompose):
         # copy all required file into container
         self.setup_test_data_for_metadata_spreadsheet()
 
-        log_file = f'{self.container_eload_dir}/prepare.out'
+        log_file = f'{self.container_submission_dir}/prepare.out'
         self.container_log_files.append((self.container_name, log_file))
         # Run preparation from command line
         prepare_cmd = (
@@ -44,13 +41,18 @@ class TestEvaSubmissionPreparation(TestWithDockerCompose):
         run_quiet_command("run eva_submission prepare_submission script for metadata spreadsheet", prepare_cmd)
 
         # assert submission id written to eload config and present in DB
-        copy_files_from_container(self.container_name, os.path.join(self.container_eload_dir), self.test_run_dir)
-        eload_config_yml = os.path.join(self.test_run_dir, f'ELOAD_{self.eload_number}',
-                                        f'.ELOAD_{self.eload_number}_config.yml')
-        assert os.path.isfile(eload_config_yml)
-        config = Configuration(eload_config_yml)
+        copy_files_from_container(self.container_name, self.container_submission_dir, self.test_run_dir)
+        config_candidates = [c for c in glob.glob(os.path.join(self.test_run_dir, '**', '.*_config.yml'), recursive=True)
+            if not os.path.relpath(c, self.test_run_dir).startswith('ELOAD_')
+        ]
+        assert len(config_candidates) == 1, f"Expected exactly one config file, found {config_candidates}"
+        submission_config_yml = config_candidates[0]
+        config = Configuration(submission_config_yml)
         assert config['submission']['submission_id'] is not None
         submission_id = config['submission']['submission_id']
+        self.assert_eload_symlinks(self.eload_number, submission_id)
+        submission_config_yml_name = os.path.join(self.test_run_dir, f'{submission_id}', f'.{submission_id}_config.yml')
+        assert os.path.isfile(submission_config_yml_name)
 
         with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as metadata_connection_handle:
             query = (
@@ -66,12 +68,15 @@ class TestEvaSubmissionPreparation(TestWithDockerCompose):
             assert len(results) == 1
             assert results[0][0] == submission_id
 
+        # the processing state is stored in the database as well as in the config
+        self.assert_preparation_state_stored_in_db(submission_id, config)
+
     @log_on_failure
     def test_prepare_submission_metadata_json_from_webservice(self):
         # copy all required file into container
         self.setup_test_data_for_metadata_json_from_webservice()
 
-        log_file = f'{self.container_eload_dir}/prepare.out'
+        log_file = f'{self.container_submission_dir}/prepare.out'
         self.container_log_files.append((self.container_name, log_file))
         # Run preparation from command line
         prepare_cmd = (
@@ -79,13 +84,17 @@ class TestEvaSubmissionPreparation(TestWithDockerCompose):
         )
         run_quiet_command("run eva_submission prepare_submission script for metadata json from webservice", prepare_cmd)
 
+        backup_file = os.path.join(self.container_submission_dir, self.submission_id, 'tracking_details_backup')
+        run_docker_cmd("Check that no backup of the tracking details was made",
+                       f"docker exec {self.container_name} sh -c '! test -e {backup_file}'")
+
         # assert submission id written to eload config
-        copy_files_from_container(self.container_name, os.path.join(self.container_eload_dir), self.test_run_dir)
-        eload_config_yml = os.path.join(self.test_run_dir, f'ELOAD_{self.eload_number}',
-                                        f'.ELOAD_{self.eload_number}_config.yml')
-        assert os.path.isfile(eload_config_yml)
-        config = Configuration(eload_config_yml)
+        copy_files_from_container(self.container_name, self.container_submission_dir, self.test_run_dir)
+        submission_config_yml = os.path.join(self.test_run_dir, f'{self.submission_id}', f'.{self.submission_id}_config.yml')
+        assert os.path.isfile(submission_config_yml)
+        config = Configuration(submission_config_yml)
         assert config['submission']['submission_id'] == self.submission_id
+        self.assert_eload_symlinks(self.eload_number, self.submission_id)
 
         with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as metadata_connection_handle:
             query = (
@@ -95,22 +104,60 @@ class TestEvaSubmissionPreparation(TestWithDockerCompose):
             assert results[0][0] == self.submission_id
             assert results[0][1] == self.eload_number
             assert results[0][2] == "eva-sub-cli"
+        # the processing state is stored in the database as well as in the config
+        self.assert_preparation_state_stored_in_db(self.submission_id, config)
+
+    @log_on_failure
+    def test_prepare_submission_again_backs_up_and_resets_state_in_database(self):
+        self.setup_test_data_for_metadata_json_from_webservice()
+        log_file = f'{self.container_submission_dir}/prepare.out'
+        self.container_log_files.append((self.container_name, log_file))
+        prepare_cmd = (
+            f"docker exec {self.container_name} sh -c 'prepare_submission.py --submission_id {self.submission_id} "
+            f"--eload {self.eload_number} --force_cli > {log_file} 2>&1'"
+        )
+        run_quiet_command("run eva_submission prepare_submission script", prepare_cmd)
+        first_state = self.get_tracking_details_from_db(self.submission_id)
+        assert first_state is not None
+        assert first_state['project_accession'] is None
+        first_analyses = self.get_submitted_analyses_from_db(self.submission_id)
+        assert first_analyses
+
+        # State that the preparation does not produce, as left by an earlier processing of the submission
+        self.call_submission_ws('PUT', 'submission', self.submission_id, 'trackingDetails',
+                                               body={'projectAccession': 'PRJEB00001'})
+        assert self.get_tracking_details_from_db(self.submission_id)['project_accession'] == 'PRJEB00001'
+
+        # Preparing again resets the config: the tracking details are backed up in the submission directory and
+        # deleted from the database before the new state is stored.
+        run_quiet_command("run eva_submission prepare_submission script again", prepare_cmd)
+
+        backup = self.read_tracking_details_backup(self.submission_id)
+        assert backup['projectAccession'] == 'PRJEB00001'
+        assert {a['analysisAlias'] for a in backup['analyses']} == set(first_analyses)
+
+        copy_files_from_container(self.container_name, self.container_submission_dir, self.test_run_dir)
+        submission_config_yml = os.path.join(self.test_run_dir, f'{self.submission_id}',
+                                             f'.{self.submission_id}_config.yml')
+        config = Configuration(submission_config_yml)
+        self.assert_preparation_state_stored_in_db(self.submission_id, config)
+        assert self.get_tracking_details_from_db(self.submission_id)['project_accession'] is None
 
     def setup_test_data_for_metadata_spreadsheet(self):
         vcf_file = os.path.join(self.vcf_files_dir, 'vcf_file_ASM294v2.vcf')
         run_docker_cmd(f"Create submission directory in container",
-                       f"docker exec {self.container_name} mkdir -p {self.container_eload_dir}")
-        copy_files_to_container(self.container_name, self.container_submission_dir, vcf_file)
-        copy_files_to_container(self.container_name, self.container_submission_dir,
+                       f"docker exec {self.container_name} mkdir -p {self.container_submission_dir}")
+        copy_files_to_container(self.container_name, self.container_ftp_submission_dir, vcf_file)
+        copy_files_to_container(self.container_name, self.container_ftp_submission_dir,
                                 os.path.join(self.resources_directory, 'metadata_files',
-                                             'EVA_Submission_v2.0_cpombe.xlsx'))
+                                             'EVA_Submission_v3.1.0_cpombe.xlsx'))
 
     def setup_test_data_for_metadata_json_from_webservice(self):
         # copy vcf file to the correct dir in container
         vcf_file = os.path.join(self.vcf_files_dir, 'vcf_file_ASM294v2.vcf')
         run_docker_cmd(f"Create submission directory in container",
-                       f"docker exec {self.container_name} mkdir -p {self.container_eload_dir}")
-        copy_files_to_container(self.container_name, self.container_submission_dir_json_webservice, vcf_file)
+                       f"docker exec {self.container_name} mkdir -p {self.container_submission_dir}")
+        copy_files_to_container(self.container_name, self.container_cli_submission_dir_json_webservice, vcf_file)
 
         # insert data in eva-submission-ws tables
         with get_metadata_connection_handle(self.maven_profile, self.maven_settings_file) as metadata_connection_handle:
