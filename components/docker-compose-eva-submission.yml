@@ -83,7 +83,7 @@ services:
   evapro-migration:
     image: eva_submission_test
     working_dir: /opt/eva-submission
-    command: ["alembic", "upgrade", "head"]
+    command: ["/bin/sh", "-c", "alembic stamp v1 && alembic upgrade head"]
     depends_on:
       postgres_db:
         condition: service_healthy
