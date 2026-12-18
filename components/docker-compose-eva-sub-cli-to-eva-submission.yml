@@ -42,8 +42,8 @@ services:
       # The files uploaded to mock-globus are found in the eva-sub-cli upload directory of the FTP
       - globus_uploads:/opt/ftp/private/eva-sub-cli/upload
     depends_on:
-      postgres_db:
-        condition: service_healthy
+      evapro-migration:
+        condition: service_completed_successfully
       eva-submission-ws:
         condition: service_healthy
       contig-alias:
@@ -61,8 +61,8 @@ services:
     ports:
       - 8080:8080
     depends_on:
-      postgres_db:
-        condition: service_healthy
+      evapro-migration:
+        condition: service_completed_successfully
       mock-globus:
         condition: service_started
       mailhog:
@@ -80,6 +80,16 @@ services:
     restart: always
     ports:
       - 8081:8080
+    depends_on:
+      postgres_db:
+        condition: service_healthy
+    networks:
+      - eva_network
+
+  evapro-migration:
+    image: eva_submission_test
+    working_dir: /opt/eva-submission
+    command: ["alembic", "upgrade", "head"]
     depends_on:
       postgres_db:
         condition: service_healthy

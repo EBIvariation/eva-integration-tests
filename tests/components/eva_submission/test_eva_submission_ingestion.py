@@ -397,16 +397,18 @@ class TestEvaSubmissionIngestion(TestEvaSubmission):
             expected = [('PRJEB105137', 4530)]
             assert set(results) == set(expected)
 
-            query = ("select eva_submission_id, eva_submission_status_id from evapro.eva_submission "
-                     "where eva_submission_id = 'ELOAD_1513'")
+            query = ("select eva_submission_id, submission_id, eva_submission_status_id from evapro.eva_submission "
+                     "where submission_id = 'ELOAD_1513'")
             results = get_all_results_for_query(metadata_connection_handle, query)
-            expected = [('ELOAD_1513', 6)]
-            assert set(results) == set(expected)
+            assert len(results) == 1
+            actual_int_id, actual_submission_id, actual_status_id = results[0]
+            assert actual_submission_id == 'ELOAD_1513'
+            assert actual_status_id == 6
 
             query = ("select project_accession, old_ticket_id, submission_id from evapro.project_eva_submission "
                      "where project_accession = 'PRJEB105137'")
             results = get_all_results_for_query(metadata_connection_handle, query)
-            expected = [('PRJEB105137', 'ELOAD_1513', 'ELOAD_1513')]
+            expected = [('PRJEB105137', actual_int_id, 'ELOAD_1513')]
             assert set(results) == set(expected)
 
             query = "select project_accession, alias from evapro.project where project_accession = 'PRJEB105137'"
