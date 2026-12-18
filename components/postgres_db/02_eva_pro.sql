@@ -119,7 +119,7 @@ ALTER TABLE evapro.eva_submission ADD CONSTRAINT fk_evasubmission_eva_submission
 CREATE TABLE evapro.project_eva_submission (
 	project_accession varchar(25) NOT NULL,
 	old_ticket_id int4 NOT NULL,
-	submission_id int4 NULL,
+	eload_id int4 NULL,
 	old_eva_submission_id int4 NULL,
 	CONSTRAINT project_eva_submission_pkey PRIMARY KEY (project_accession, old_ticket_id)
 );
@@ -538,7 +538,7 @@ AS SELECT y.project_accession,
                             cp1.child AS child_2,
                             cp1.child_tax_id AS tax_id_child2
                            FROM evapro.eva_submission
-                             LEFT JOIN evapro.project_eva_submission ps ON ps.submission_id = evapro.eva_submission.eva_submission_id
+                             LEFT JOIN evapro.project_eva_submission ps(project_accession, eva_submission_id, eload_id, old_eva_submission_id) USING (eva_submission_id)
                              LEFT JOIN evapro.project_taxonomy pt USING (project_accession)
                              LEFT JOIN ( SELECT p.project_accession,
                                     p.type,
