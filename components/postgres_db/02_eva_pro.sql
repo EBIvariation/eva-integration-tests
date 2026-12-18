@@ -103,7 +103,7 @@ GRANT ALL ON TABLE evapro.eva_submission_status_cv TO metadata_db_user;
 
 --- table (eva_submission)
 CREATE TABLE evapro.eva_submission (
-	eva_submission_id int4 NOT NULL,
+	eva_submission_id serial4 NOT NULL,
 	eva_submission_status_id int4 NOT NULL,
 	hold_date date NULL,
 	CONSTRAINT eva_submission_pkey PRIMARY KEY (eva_submission_id)
